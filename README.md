@@ -28,6 +28,11 @@ Choose all of them together in `setup.html`, then list one video for each in `co
 
 Text, sound, looping and fit are in `config.js`.
 
+## When the picture is lost
+
+The video keeps playing and the phone's motion sensor holds it in place (iPhones ask for motion access). Turning the phone is followed;
+walking to another spot is not, so it can drift until the camera sees the picture again. Set `stayWhenLost: false` to hide it instead.
+
 ## Test on your own computer
 
 Run `python3 -m http.server 8000` in this folder and open http://localhost:8000 (webcam works on localhost).

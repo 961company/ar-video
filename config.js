@@ -13,6 +13,9 @@ window.AR_CONFIG = {
   // With 'cover': how far the video spills past the picture's edges. 1 = none, 1.03 = 3%.
   overlap: 1.03,
 
+  // Keep the video in place when the camera loses the picture. false = hide it.
+  stayWhenLost: true,
+
   loop: true,
   sound: true,
 

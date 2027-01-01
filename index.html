@@ -33,8 +33,9 @@ button:focus-visible{outline:3px solid #ffd23f;outline-offset:3px}
   <p id="error" role="alert" hidden></p>
   <button id="open">Open camera</button>
 </main>
-<script src="config.js"></script>
-<script src="lib/ar.js"></script>
+<script src="config.js?v=2"></script>
+<script src="lib/ar.js?v=2"></script>
+<script src="lib/steady.js?v=2"></script>
 <script>
 {
 const C = window.AR_CONFIG, $ = id => document.getElementById(id);
@@ -90,6 +91,8 @@ async function open() {
   // Must happen inside the tap, or iPhones refuse to play the video with sound later.
   videos.forEach(v => v.play().then(() => { if (current !== v) { v.pause(); v.currentTime = 0; } }).catch(() => {}));
 
+  const motion = Steady.askMotion();   // also needs the tap
+
   if (!navigator.mediaDevices?.getUserMedia)
     return fail(isSecureContext ? 'This browser can’t use the camera. Open the link in Safari or Chrome.' : 'The camera only works on a secure address. Open this page with https://');
 
@@ -100,23 +103,33 @@ async function open() {
     data = URL.createObjectURL(await r.blob());
   } catch { return fail('Couldn’t load ' + C.targets + '. Check that the file is uploaded next to this page.'); }
 
-  const { MindARThree, THREE } = AR;
+  await motion;
+  const { MindARThree, THREE } = AR, keep = C.stayWhenLost !== false, steady = Steady.create(THREE);
   let ar;
   try {
-    ar = new MindARThree({ container: $('stage'), imageTargetSrc: data, maxTrack: 1, uiLoading: 'no', uiScanning: 'no', uiError: 'no' });
+    ar = new MindARThree({ container: $('stage'), imageTargetSrc: data, maxTrack: 1, missTolerance: 0, warmupTolerance: 2, uiLoading: 'no', uiScanning: 'no', uiError: 'no' });
     ar.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     await ar._startVideo();
   } catch { return fail('The camera didn’t open. Allow camera access for this site in your browser settings, then try again. Inside another app, open the link in Safari or Chrome instead.'); }
 
+  const tracks = [];
   const meshes = videos.map((v, i) => {
     const map = new THREE.VideoTexture(v);
     map.encoding = THREE.sRGBEncoding;
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map }));
     mesh.visible = false;
     const a = ar.addAnchor(i);
-    a.group.add(mesh);
-    a.onTargetFound = () => { current = v; $('scan').hidden = true; play(v); };
-    a.onTargetLost = () => { if (current === v) { current = null; $('scan').hidden = false; } v.pause(); };
+    const holder = new THREE.Group(), t = tracks[i] = steady.track(holder);
+    holder.add(mesh); ar.scene.add(holder);
+    a.onTargetFound = () => {
+      if (current !== v) {
+        videos.forEach((x, j) => { if (x !== v) { x.pause(); tracks[j].hide(); } });
+        current = v;
+      }
+      if (v.paused && !v.ended) play(v);
+    };
+    a.onTargetUpdate = () => { if (a.visible) t.see(a.group.matrix); };
+    a.onTargetLost = () => { if (!keep) { t.hide(); current = null; v.pause(); } };
     v.onerror = () => fail('Couldn’t play ' + C.videos[i] + '. Use an MP4 file (H.264 video, AAC sound).');
     if (v.error) v.onerror();
     return mesh;
@@ -129,7 +142,22 @@ async function open() {
   $('start').hidden = true; $('scan').hidden = false;
   soundLabel(); $('sound').hidden = !C.sound;
 
-  ar.renderer.setAnimationLoop(() => {
+  const input = ar.controller.inputLoader, read = input.loadInput.bind(input);
+  input.loadInput = x => { steady.frameRead(); return read(x); };
+  const centre = new THREE.Vector3();
+  let before = performance.now();
+  ar.renderer.setAnimationLoop(now => {
+    const dt = Math.min(0.1, Math.max(0, now - before) / 1000); before = now;
+    tracks.forEach(t => t.draw(dt));
+    // Show the hint when nothing is playing, or the video is out of view.
+    const t = tracks[videos.indexOf(current)];
+    let inView = false;
+    if (t?.shown) {
+      centre.setFromMatrixPosition(meshes[videos.indexOf(current)].parent.matrix);
+      const ahead = centre.z < 0; centre.project(ar.camera);
+      inView = ahead && Math.abs(centre.x) < 1.5 && Math.abs(centre.y) < 1.5;
+    }
+    $('scan').hidden = inView;
     meshes.forEach((m, i) => {
       if (!m.visible && videos[i].readyState >= 2 && ar.controller.markerDimensions[i]) { fitPlane(m, videos[i], ar.controller.markerDimensions[i]); m.visible = true; }
     });
