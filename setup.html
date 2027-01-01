@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prepare your picture</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:720px;padding:32px 20px 60px;background:#fff;color:#101314;font:17px/1.55 system-ui,sans-serif}
+h1{font-size:34px;line-height:1.1;margin:0 0 10px}
+input{font-size:16px;display:block;margin:20px 0;max-width:100%}
+button{font:600 17px system-ui,sans-serif;min-height:48px;padding:0 24px;border:0;border-radius:24px;background:#101314;color:#fff}
+button:disabled{opacity:.4}
+:focus-visible{outline:3px solid #0a66ff;outline-offset:3px}
+progress{width:100%;height:12px;display:block;margin:18px 0 6px}
+figure{margin:24px 0}canvas{max-width:100%;height:auto;display:block}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Prepare your picture</h1>
+<p>Choose the picture people will point their camera at. This makes <b>targets.mind</b>, the file the camera page uses to recognise it. Everything happens in this browser.</p>
+<input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple aria-label="Pictures">
+<button id="go" disabled>Make targets.mind</button>
+<div id="busy" hidden><progress id="bar" max="100" value="0"></progress><p id="status" role="status"></p></div>
+<div id="out"></div>
+<button id="save" hidden>Download targets.mind</button>
+<script src="lib/compiler.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+let url;
+$('files').onchange = () => { $('go').disabled = !$('files').files.length; $('save').hidden = true; $('out').textContent = ''; };
+const load = f => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error(f.name + ' could not be opened as a picture.')); i.src = URL.createObjectURL(f); });
+// Very large photos only slow this down.
+function shrink(img) {
+  const k = Math.min(1, 1000 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+$('go').onclick = async () => {
+  $('go').disabled = true; $('busy').hidden = false; $('out').textContent = ''; $('save').hidden = true;
+  $('status').textContent = 'Starting…';
+  try {
+    const files = [...$('files').files], pics = (await Promise.all(files.map(load))).map(shrink);
+    const compiler = new ARC.Compiler();
+    const data = await compiler.compileImageTargets(pics, p => { $('bar').value = p; $('status').textContent = Math.round(p) + '% done. Keep this tab open.'; });
+    data.forEach((d, i) => {
+      const fig = document.createElement('figure'), cap = document.createElement('figcaption'), c = pics[i], t = d.trackingData[0], x = c.getContext('2d');
+      x.fillStyle = '#ff2d55';
+      t.points.forEach(p => { x.beginPath(); x.arc(p.x / t.width * c.width, p.y / t.height * c.height, c.width / 130, 0, 7); x.fill(); });
+      cap.textContent = files[i].name + ': ' + t.points.length + ' tracking points, shown as dots. You want plenty of them spread over the whole picture. If they are few or bunched in one spot, use a picture with more detail and contrast.';
+      fig.append(c, cap); $('out').append(fig);
+    });
+    URL.revokeObjectURL(url);
+    url = URL.createObjectURL(new Blob([compiler.exportData()]));
+    $('status').textContent = 'Done. Download the file and put it in the project folder, replacing the old one.';
+    $('save').hidden = false;
+  } catch (e) { $('status').textContent = 'That didn’t work: ' + e.message; }
+  $('go').disabled = false;
+};
+$('save').onclick = () => { const a = document.createElement('a'); a.href = url; a.download = 'targets.mind'; a.click(); };
+}
+</script>
+</body>
+</html>

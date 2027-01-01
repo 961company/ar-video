@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AR video</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#101314;color:#fff;font:17px/1.5 system-ui,sans-serif}
+[hidden]{display:none!important}
+#stage{position:fixed;inset:0;overflow:hidden;z-index:0;isolation:isolate}
+#start{position:fixed;inset:0;z-index:2;background:#101314;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center;overflow:auto}
+#start img{max-width:min(70vw,320px);max-height:38vh;border-radius:6px}
+h1{font-size:30px;line-height:1.1;margin:0;text-wrap:balance}
+p{margin:0;max-width:34ch}
+button{font:600 17px system-ui,sans-serif;min-height:50px;padding:0 26px;border:0;border-radius:25px;background:#fff;color:#101314}
+button:disabled{opacity:.6}
+button:focus-visible{outline:3px solid #ffd23f;outline-offset:3px}
+#error{background:#ffd23f;color:#101314;padding:12px 16px;border-radius:8px}
+#scan{position:fixed;z-index:1;left:0;right:0;bottom:calc(32px + env(safe-area-inset-bottom));text-align:center;pointer-events:none}
+#scan span{background:#101314d9;padding:10px 18px;border-radius:22px}
+#sound{position:fixed;z-index:1;right:16px;top:calc(16px + env(safe-area-inset-top));min-height:44px;padding:0 18px;font-size:15px}
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="scan" hidden><span>Point at the picture</span></div>
+<button id="sound" hidden></button>
+<main id="start">
+  <img id="preview" alt="The picture to point your camera at" hidden>
+  <h1 id="title"></h1>
+  <p id="hint"></p>
+  <p id="error" role="alert" hidden></p>
+  <button id="open">Open camera</button>
+</main>
+<script src="config.js"></script>
+<script src="lib/ar.js"></script>
+<script>
+{
+const C = window.AR_CONFIG, $ = id => document.getElementById(id);
+$('title').textContent = document.title = C.title;
+$('hint').textContent = C.hint;
+if (C.preview) { $('preview').src = C.preview; $('preview').hidden = false; $('preview').onerror = () => $('preview').hidden = true; }
+
+const videos = C.videos.map(src => {
+  const v = document.createElement('video');
+  v.src = src; v.loop = C.loop; v.muted = !C.sound; v.playsInline = true; v.preload = 'auto';
+  v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+  return v;
+});
+let current = null;   // the video whose picture is in view
+
+function soundLabel() { $('sound').textContent = videos[0].muted ? 'Sound on' : 'Mute'; }
+$('sound').onclick = () => {
+  const m = !videos[0].muted;
+  videos.forEach(v => v.muted = m);
+  if (current) current.play().catch(() => {});
+  soundLabel();
+};
+async function play(v) {
+  try { await v.play(); }
+  catch (e) {
+    if (e.name !== 'NotAllowedError') return;   // paused again before it began
+    videos.forEach(x => x.muted = true); soundLabel();
+    if (current === v) v.play().catch(() => {});
+  }
+}
+
+function fail(message) {
+  $('error').textContent = message; $('error').hidden = false;
+  $('open').disabled = false; $('open').textContent = 'Try again'; $('open').onclick = () => location.reload();
+  $('start').hidden = false; $('scan').hidden = $('sound').hidden = true;
+}
+
+// Stretch a 1-wide plane to the picture, then crop or shrink for the video's own shape.
+function fitPlane(mesh, v, [w, h]) {
+  const picture = h / w, movie = v.videoHeight / v.videoWidth, t = mesh.material.map;
+  if (C.fit === 'contain') {
+    mesh.scale.set(movie > picture ? picture / movie : 1, movie > picture ? picture : movie, 1);
+  } else {
+    const o = C.overlap ?? 1.03;
+    mesh.scale.set(o, picture * o, 1);
+    const rx = Math.min(1, movie / picture), ry = Math.min(1, picture / movie);
+    t.repeat.set(rx, ry); t.offset.set((1 - rx) / 2, (1 - ry) / 2);
+  }
+}
+
+async function open() {
+  $('open').disabled = true; $('open').textContent = 'Starting…';
+  // Must happen inside the tap, or iPhones refuse to play the video with sound later.
+  videos.forEach(v => v.play().then(() => { if (current !== v) { v.pause(); v.currentTime = 0; } }).catch(() => {}));
+
+  if (!navigator.mediaDevices?.getUserMedia)
+    return fail(isSecureContext ? 'This browser can’t use the camera. Open the link in Safari or Chrome.' : 'The camera only works on a secure address. Open this page with https://');
+
+  let data;
+  try {
+    const r = await fetch(C.targets);
+    if (!r.ok) throw 0;
+    data = URL.createObjectURL(await r.blob());
+  } catch { return fail('Couldn’t load ' + C.targets + '. Check that the file is uploaded next to this page.'); }
+
+  const { MindARThree, THREE } = AR;
+  let ar;
+  try {
+    ar = new MindARThree({ container: $('stage'), imageTargetSrc: data, maxTrack: 1, uiLoading: 'no', uiScanning: 'no', uiError: 'no' });
+    ar.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    await ar._startVideo();
+  } catch { return fail('The camera didn’t open. Allow camera access for this site in your browser settings, then try again. Inside another app, open the link in Safari or Chrome instead.'); }
+
+  const meshes = videos.map((v, i) => {
+    const map = new THREE.VideoTexture(v);
+    map.encoding = THREE.sRGBEncoding;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map }));
+    mesh.visible = false;
+    const a = ar.addAnchor(i);
+    a.group.add(mesh);
+    a.onTargetFound = () => { current = v; $('scan').hidden = true; play(v); };
+    a.onTargetLost = () => { if (current === v) { current = null; $('scan').hidden = false; } v.pause(); };
+    v.onerror = () => fail('Couldn’t play ' + C.videos[i] + '. Use an MP4 file (H.264 video, AAC sound).');
+    if (v.error) v.onerror();
+    return mesh;
+  });
+
+  try { await ar._startAR(); ar.video.play().catch(() => {}); }
+  catch { return fail('Image tracking couldn’t start on this device.'); }
+  if (!$('error').hidden) return;
+
+  $('start').hidden = true; $('scan').hidden = false;
+  soundLabel(); $('sound').hidden = !C.sound;
+
+  ar.renderer.setAnimationLoop(() => {
+    meshes.forEach((m, i) => {
+      if (!m.visible && videos[i].readyState >= 2 && ar.controller.markerDimensions[i]) { fitPlane(m, videos[i], ar.controller.markerDimensions[i]); m.visible = true; }
+    });
+    ar.renderer.render(ar.scene, ar.camera);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) videos.forEach(v => v.pause());
+    else { ar.video.play().catch(() => {}); if (current) play(current); }
+  });
+}
+$('open').onclick = open;
+}
+</script>
+</body>
+</html>
